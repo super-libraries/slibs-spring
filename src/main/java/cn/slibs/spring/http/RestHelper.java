@@ -6,7 +6,14 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.util.StreamUtils;
 import org.springframework.web.client.RestTemplate;
+
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 
 /**
  * RestTemplate 工具
@@ -220,6 +227,50 @@ public class RestHelper {
     public static <REQ, RES> RES exchange(RestTemplate restTemplate, String url, HttpMethod method, REQ req, ParameterizedTypeReference<RES> responseType) {
         HttpHeaders headers = HttpHeadersBuilder.getHttpHeadersWithJsonType();
         return exchange(restTemplate, url, method, req, headers, responseType);
+    }
+
+    /*
+     下载到内存，仅适用于小文件，响应体会一次性读入内存。
+     */
+    public DownloadResult downBytes(String url) {
+        return downBytes(url, DownloadOptions.defaults());
+    }
+
+    public DownloadResult downBytes(String url, DownloadOptions options) {
+        DownloadOptions effective = options == null ? DownloadOptions.defaults() : options;
+        URI uri = URI.create(url);
+        return restTemplate.execute(uri, effective.getHttpMethod(), null, response -> {
+            String source = DownloadSupport.sourceFilename(response.getHeaders(), uri);
+            String name = DownloadSupport.resolveFilename(source, effective);
+            return DownloadResult.ofBytes(name, source, StreamUtils.copyToByteArray(response.getBody()));
+        });
+    }
+
+    public DownloadResult downToDir(String url, String directory) {
+        return downToDir(url, directory, DownloadOptions.defaults());
+    }
+
+    public DownloadResult downToDir(String url, String directory, DownloadOptions options) {
+        DownloadOptions effective = options == null ? DownloadOptions.defaults() : options;
+        URI uri = URI.create(url);
+        return restTemplate.execute(uri, effective.getHttpMethod(), null, response -> {
+            String source = DownloadSupport.sourceFilename(response.getHeaders(), uri);
+            String name = DownloadSupport.resolveFilename(source, effective);
+            Path dir = Paths.get(directory);
+            Files.createDirectories(dir);
+            Path temp = Files.createTempFile(dir, ".down-", ".part");
+            try {
+                Files.copy(response.getBody(), temp, StandardCopyOption.REPLACE_EXISTING);
+                Path target = DownloadSupport.destination(dir, name, effective.getDuplicateStrategy());
+                if (target == null) {
+                    return DownloadResult.ofFile(name, source, dir.resolve(name).toString());
+                }
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+                return DownloadResult.ofFile(name, source, target.toString());
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        });
     }
 
 
